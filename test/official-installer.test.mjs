@@ -137,6 +137,7 @@ test("#418 a fresh handoff must not reuse the previous release's cached runtime 
   const runtime = path.join(lib,"desktop-runtime.mjs");
   fs.writeFileSync(runtime,"export function prepareWindowsUpgrade() {}");
   const cached = await import(pathToFileURL(runtime).href);
+  await import(pathToFileURL(runtime).href + "?guard=448"); // v1.8.2 loaded before the package update
   fs.cpSync(new URL("../lib/",import.meta.url),lib,{recursive:true});
   fs.writeFileSync(path.join(root,"package.json"),'{"type":"module"}');
   assert.equal(await import(pathToFileURL(runtime).href), cached);
@@ -147,4 +148,31 @@ test("#418 a fresh handoff must not reuse the previous release's cached runtime 
   const owner = {candidate:"v2",updater:{installerPath:file,downloadedUpdateHelper:download,quitAndInstall(){quits++;}}};
   await assert.rejects(handoff(owner,path.join(root,"DeepSeek Harness.exe"),root), /已阻止升级/);
   assert.equal(quits,0);
+});
+
+test("#473 distinguish a worker that never logged, a missing component and an existing log", async t => {
+  const {handoffError} = await import("../lib/official-installer.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "installer-log-"));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const script = path.join(dir, "worker.ps1");
+  const launcher = path.join(dir, "launcher.jsw");
+  const log = path.join(dir, "result.jsonl");
+  for (const file of [launcher, script]) fs.writeFileSync(file, "fixture");
+  const report = () => handoffError("提前退出（1）", log, launcher, script).message;
+  for (const empty of [false, true]) {
+    if (empty) fs.writeFileSync(log, "");
+    assert.match(report(), /提前退出（1）.*尚未写入日志.*执行策略.*官方签名安装器.*launcher.jsw.*worker.ps1/);
+    assert.ok(!report().includes(log));
+    assert.equal(fs.existsSync(log + ".confirmed"), false);
+  }
+  fs.writeFileSync(log, '{"phase":"checking"}\n');
+  assert.ok(report().includes(log));
+  assert.doesNotMatch(report(), /执行策略/);
+  fs.unlinkSync(log);
+  fs.mkdirSync(log);
+  assert.match(report(), /日志无法读取.*非普通文件/);
+  fs.unlinkSync(script);
+  assert.throws(report, /组件缺失或不可读.*worker.ps1/);
+  const source = fs.readFileSync(new URL("../lib/official-installer-launch.jsw", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /-ExecutionPolicy/i);
 });
